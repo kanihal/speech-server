@@ -29,6 +29,7 @@ By default, `/v1/models` advertises:
 
 ```text
 mlx-community/parakeet-tdt-0.6b-v3
+mlx-community/Kokoro-82M-bf16
 ```
 
 Override with:
