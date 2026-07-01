@@ -10,6 +10,8 @@ DEFAULT_TTS_MODEL="${NUVOREAD_TTS_MODEL:-mlx-community/Kokoro-82M-bf16}"
 DEFAULT_TTS_VOICE="${NUVOREAD_TTS_VOICE:-af_heart}"
 DEFAULT_STT_MODEL="${NUVOREAD_STT_MODEL:-mlx-community/parakeet-tdt-0.6b-v3}"
 ADVERTISED_MODELS="${NUVOREAD_MODELS:-${DEFAULT_STT_MODEL},${DEFAULT_TTS_MODEL}}"
+TTS_SMOKE_TIMEOUT="${NUVOREAD_TTS_SMOKE_TIMEOUT:-120}"
+STT_SMOKE_TIMEOUT="${NUVOREAD_STT_SMOKE_TIMEOUT:-300}"
 
 SCRIPT_PATH="${0:a}"
 SCRIPT_NAME="${SCRIPT_PATH:t}"
@@ -24,6 +26,7 @@ PLIST_PATH="${LAUNCH_AGENTS_DIR}/${LABEL}.plist"
 OUT_LOG="${LOG_DIR}/mlx-audio-server.out.log"
 ERR_LOG="${LOG_DIR}/mlx-audio-server.err.log"
 TTS_SMOKE_AUDIO="${LOG_DIR}/tts-smoke-test.wav"
+STT_SMOKE_TRANSCRIPT="${LOG_DIR}/stt-smoke-test.json"
 GUI_DOMAIN="gui/$(id -u)"
 SERVER_URL="http://${HOST}:${PORT}"
 
@@ -228,8 +231,8 @@ install_python_deps() {
   info "Upgrading pip"
   "${PYTHON_BIN}" -m pip install --upgrade pip
 
-  info "Installing local mlx-audio server and TTS dependencies"
-  "${PYTHON_BIN}" -m pip install --editable "${UPSTREAM_DIR}[server,tts]"
+  info "Installing local mlx-audio server, TTS, and STT dependencies"
+  "${PYTHON_BIN}" -m pip install --editable "${UPSTREAM_DIR}[server,tts,stt]"
 
   info "Installing Kokoro text processing dependencies"
   "${PYTHON_BIN}" -m pip install "misaki[en]"
@@ -449,7 +452,7 @@ wait_for_server() {
 }
 
 verify_tts_generation() {
-  info "Generating TTS smoke-test audio"
+  info "Testing TTS endpoint with a sample request"
   mkdir -p "${LOG_DIR}"
 
   local headers_path payload
@@ -462,7 +465,7 @@ print(
     json.dumps(
         {
             "model": sys.argv[1],
-            "input": "Nuvoread install test.",
+            "input": "Nuvoread speech server sample request.",
             "voice": sys.argv[2],
             "response_format": "wav",
             "speed": 1.0,
@@ -474,7 +477,7 @@ PY
 )"
 
   if ! curl -fsS \
-    --max-time 120 \
+    --max-time "${TTS_SMOKE_TIMEOUT}" \
     -D "${headers_path}" \
     -H "Content-Type: application/json" \
     -X POST "${SERVER_URL}/v1/audio/speech" \
@@ -511,6 +514,59 @@ PY
   info "TTS smoke-test audio generated: ${TTS_SMOKE_AUDIO}"
 }
 
+verify_stt_transcription() {
+  info "Testing STT endpoint with a sample request"
+  mkdir -p "${LOG_DIR}"
+
+  [[ -s "${TTS_SMOKE_AUDIO}" ]] || die "Missing TTS smoke-test audio for STT sample request: ${TTS_SMOKE_AUDIO}"
+
+  local headers_path
+  headers_path="$(mktemp "${TMPDIR:-/tmp}/nuvoread-stt-headers.XXXXXX")"
+
+  if ! curl -fsS \
+    --max-time "${STT_SMOKE_TIMEOUT}" \
+    -D "${headers_path}" \
+    -X POST "${SERVER_URL}/v1/audio/transcriptions" \
+    -F "file=@${TTS_SMOKE_AUDIO};type=audio/wav" \
+    -F "model=${DEFAULT_STT_MODEL}" \
+    -F "response_format=json" \
+    --output "${STT_SMOKE_TRANSCRIPT}"; then
+    rm -f "${headers_path}"
+    die "STT smoke test failed. Check logs: ${OUT_LOG} and ${ERR_LOG}"
+  fi
+
+  if ! grep -qi "^Content-Type: application/json" "${headers_path}"; then
+    rm -f "${headers_path}"
+    die "STT smoke test returned an unexpected content type. Output: ${STT_SMOKE_TRANSCRIPT}"
+  fi
+
+  rm -f "${headers_path}"
+
+  "${PYTHON_BIN}" - "${STT_SMOKE_TRANSCRIPT}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+transcript_path = Path(sys.argv[1])
+if transcript_path.stat().st_size == 0:
+    raise SystemExit(f"Generated transcript is empty: {transcript_path}")
+
+with transcript_path.open("r", encoding="utf-8") as f:
+    data = json.load(f)
+
+text = data.get("text")
+if not isinstance(text, str) or not text.strip():
+    raise SystemExit(f"Generated transcript has no text: {transcript_path}")
+PY
+
+  info "STT smoke-test transcript generated: ${STT_SMOKE_TRANSCRIPT}"
+}
+
+verify_speech_endpoints() {
+  verify_tts_generation
+  verify_stt_transcription
+}
+
 print_summary() {
   cat <<SUMMARY
 
@@ -528,6 +584,9 @@ Logs:
 
 TTS smoke-test audio:
   ${TTS_SMOKE_AUDIO}
+
+STT smoke-test transcript:
+  ${STT_SMOKE_TRANSCRIPT}
 
 Useful commands:
   ${SCRIPT_PATH} status
@@ -548,7 +607,7 @@ run_install() {
   download_default_model
   install_launch_agent
   wait_for_server
-  verify_tts_generation
+  verify_speech_endpoints
   print_summary
 }
 
@@ -557,6 +616,7 @@ start_or_install() {
 
   if server_responds; then
     info "Server is already responding at ${SERVER_URL}"
+    verify_speech_endpoints
     return 0
   fi
 
@@ -564,6 +624,7 @@ start_or_install() {
     info "Installed MLX Audio server found. Starting LaunchAgent."
     install_launch_agent
     if wait_for_server; then
+      verify_speech_endpoints
       return 0
     fi
 
@@ -586,7 +647,7 @@ print_help() {
 Usage:
   ${SCRIPT_NAME}             Start the MLX Audio server; install and add the LaunchAgent if needed.
   ${SCRIPT_NAME} start       Same as the default command.
-  ${SCRIPT_NAME} install     Install dependencies, add the LaunchAgent, start, and smoke-test TTS.
+  ${SCRIPT_NAME} install     Install dependencies, add the LaunchAgent, start, and smoke-test TTS/STT.
   ${SCRIPT_NAME} stop        Stop and unload the LaunchAgent.
   ${SCRIPT_NAME} restart     Stop, then start or install as needed.
   ${SCRIPT_NAME} status      Print launchctl status for the LaunchAgent.

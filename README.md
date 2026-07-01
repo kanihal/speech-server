@@ -9,11 +9,13 @@ chmod +x ./speech-server.sh
 ./speech-server.sh
 ```
 
-The script creates or reuses `.venv`, installs `upstream/mlx-audio`, writes the LaunchAgent at `~/Library/LaunchAgents/com.nuvoread.mlx-audio-server.plist`, and starts the API on:
+The script creates or reuses `.venv`, installs `upstream/mlx-audio`, writes the LaunchAgent at `~/Library/LaunchAgents/com.nuvoread.mlx-audio-server.plist`, starts the API, and tests one sample request against each speech endpoint.
 
 ```text
 http://127.0.0.1:9876
 ```
+
+Startup smoke-test artifacts are written to `~/Library/Logs/Nuvoread/tts-smoke-test.wav` and `~/Library/Logs/Nuvoread/stt-smoke-test.json`.
 
 ## Commands
 
