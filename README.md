@@ -39,3 +39,13 @@ Override with:
 ```sh
 NUVOREAD_MODELS="model-a,model-b" ./speech-server.sh restart
 ```
+
+## Idle unload
+
+TTS models are unloaded after 1800 idle seconds by default. STT models stay loaded.
+
+Override with:
+
+```sh
+NUVOREAD_IDLE_UNLOAD_SECONDS=0 ./speech-server.sh restart
+```

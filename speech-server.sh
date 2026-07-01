@@ -4,7 +4,7 @@ set -euo pipefail
 LABEL="com.nuvoread.mlx-audio-server"
 HOST="127.0.0.1"
 PORT="9876"
-IDLE_UNLOAD_SECONDS="1800"
+IDLE_UNLOAD_SECONDS="${NUVOREAD_IDLE_UNLOAD_SECONDS:-1800}"
 SERVICE_PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
 DEFAULT_TTS_MODEL="${NUVOREAD_TTS_MODEL:-mlx-community/Kokoro-82M-bf16}"
 DEFAULT_TTS_VOICE="${NUVOREAD_TTS_VOICE:-af_heart}"
@@ -192,14 +192,48 @@ server_responds() {
   curl -fsS --max-time 2 "${SERVER_URL}/" >/dev/null 2>&1
 }
 
+sync_upstream_source() {
+  local repo_url="$1"
+  local branch="$2"
+  local remote_name="speech-server"
+
+  command -v git >/dev/null 2>&1 || die "git is required to update upstream/mlx-audio."
+
+  if [[ -n "$(git -C "${UPSTREAM_DIR}" status --porcelain)" ]]; then
+    die "${UPSTREAM_DIR} has uncommitted changes. Commit or stash them, then rerun this script."
+  fi
+
+  if git -C "${UPSTREAM_DIR}" remote get-url "${remote_name}" >/dev/null 2>&1; then
+    git -C "${UPSTREAM_DIR}" remote set-url "${remote_name}" "${repo_url}"
+  else
+    git -C "${UPSTREAM_DIR}" remote add "${remote_name}" "${repo_url}"
+  fi
+
+  info "Updating upstream/mlx-audio from ${repo_url} (${branch})"
+  git -C "${UPSTREAM_DIR}" fetch --prune "${remote_name}" "refs/heads/${branch}:refs/remotes/${remote_name}/${branch}"
+
+  if git -C "${UPSTREAM_DIR}" show-ref --verify --quiet "refs/heads/${branch}"; then
+    git -C "${UPSTREAM_DIR}" checkout "${branch}" >/dev/null
+    git -C "${UPSTREAM_DIR}" merge --ff-only "${remote_name}/${branch}"
+  else
+    git -C "${UPSTREAM_DIR}" checkout -B "${branch}" --track "${remote_name}/${branch}"
+  fi
+}
+
 ensure_upstream_source() {
+  local repo_url="${SPEECH_SERVER_UPSTREAM_REPO:-https://github.com/kanihal/mlx-audio.git}"
+  local branch="${SPEECH_SERVER_UPSTREAM_BRANCH:-main}"
+  local existing_file
+
+  if [[ -d "${UPSTREAM_DIR}/.git" ]]; then
+    sync_upstream_source "${repo_url}" "${branch}"
+    [[ -f "${UPSTREAM_DIR}/pyproject.toml" ]] || die "Updated ${UPSTREAM_DIR}, but pyproject.toml is missing."
+    return 0
+  fi
+
   [[ -f "${UPSTREAM_DIR}/pyproject.toml" ]] && return 0
 
   command -v git >/dev/null 2>&1 || die "Missing ${UPSTREAM_DIR}/pyproject.toml, and git is required to fetch upstream/mlx-audio."
-
-  local repo_url="${SPEECH_SERVER_UPSTREAM_REPO:-https://github.com/kanihal/mlx-audio.git}"
-  local branch="${SPEECH_SERVER_UPSTREAM_BRANCH:-nuvoread-server-support}"
-  local existing_file
 
   info "Fetching upstream/mlx-audio"
   mkdir -p "${UPSTREAM_DIR:h}"
@@ -619,6 +653,8 @@ start_or_install() {
     verify_speech_endpoints
     return 0
   fi
+
+  ensure_upstream_source
 
   if server_is_installed; then
     info "Installed MLX Audio server found. Starting LaunchAgent."
