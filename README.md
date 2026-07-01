@@ -1,6 +1,6 @@
 # Speech Server
 
-Local MLX Audio speech server used by Nuvoread.
+Local MLX Audio speech server used by Nuvoread Extension and Handy App.
 
 ## Start
 
